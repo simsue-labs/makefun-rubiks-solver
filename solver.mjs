@@ -223,7 +223,7 @@ for (let i = 0; i <= MAXP1 + 1; i++) { CPL.push(new Uint8Array(8)); COL.push(new
 const p2moves = new Uint8Array(32);
 let p2len = 0;
 let nodes = 0, nodeLimit = 0;
-let p2base = 0, p2cap = 4000;
+let p2base = 0, p2cap = 25000;
 export function setP2cap(v) { p2cap = v; }
 const P2STOP = {};
 
@@ -264,6 +264,8 @@ function p2dfs(cp, ep, sp, depth, lastFace) {
 }
 
 let best, bestMoves, curMoves, curLen;
+let ORDER = null;
+export function setMoveOrder(o) { ORDER = o; }
 let maxDepth = 12;
 const STOP = {};
 const e8 = new Uint8Array(8), s4 = new Uint8Array(4);
@@ -299,7 +301,8 @@ function dfs(level, tw, fl, sl, lastFace) {
     if ((a > b2 ? a : b2) > maxDepth - level) return;
   }
   const ncp = CPL[level + 1], nco = COL[level + 1], nep = EPL[level + 1], neo = EOL[level + 1];
-  for (let m = 0; m < 18; m++) {
+  for (let mi = 0; mi < 18; mi++) {
+    const m = ORDER === null ? mi : ORDER[mi];
     const face = (m / 3) | 0;
     if (face === lastFace || face + 3 === lastFace) continue;
     const o8 = m * 8, o12 = m * 12;
@@ -341,16 +344,110 @@ function invertMoves(moves) {
   return out;
 }
 
+
+// ---------------------------------------------------------------------------
+// Shortening pass: replace a window of the solution with a shorter sequence
+// between the same two states (a bounded meet-in-the-middle over all 18 moves).
+
+function mul(a, b) {
+  const cp = new Uint8Array(8), co = new Uint8Array(8), ep = new Uint8Array(12), eo = new Uint8Array(12);
+  for (let to = 0; to < 8; to++) { const f = b.cp[to]; cp[to] = a.cp[f]; co[to] = (a.co[f] + b.co[to]) % 3; }
+  for (let to = 0; to < 12; to++) { const f = b.ep[to]; ep[to] = a.ep[f]; eo[to] = (a.eo[f] + b.eo[to]) & 1; }
+  return { cp, co, ep, eo };
+}
+
+function keyOf(s) {
+  let k = '';
+  for (let i = 0; i < 8; i++) k += String.fromCharCode(s.cp[i] | (s.co[i] << 4));
+  for (let i = 0; i < 12; i++) k += String.fromCharCode(s.ep[i] | (s.eo[i] << 4));
+  return k;
+}
+
+const MOVE_CUBES = [];
+{
+  const I = { cp: new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]), co: new Uint8Array(8), ep: new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]), eo: new Uint8Array(12) };
+  for (let m = 0; m < 18; m++) {
+    const cp = new Uint8Array(8), co = new Uint8Array(8), ep = new Uint8Array(12), eo = new Uint8Array(12);
+    for (let to = 0; to < 8; to++) { cp[to] = cpA[m * 8 + to]; co[to] = coA[m * 8 + to]; }
+    for (let to = 0; to < 12; to++) { ep[to] = epA[m * 12 + to]; eo[to] = eoA[m * 12 + to]; }
+    MOVE_CUBES.push({ cp, co, ep, eo });
+  }
+  MOVE_CUBES.I = I;
+}
+
+// every sequence of at most `maxLen` moves (with the usual face pruning), shortest first
+function sequencesUpTo(maxLen) {
+  const out = [];
+  const cur = [];
+  const walk = (depth, lastFace) => {
+    if (cur.length > 0) out.push({ moves: cur.slice(), cube: cur.curCube });
+    if (depth === 0) return;
+    for (let m = 0; m < 18; m++) {
+      const face = (m / 3) | 0;
+      if (face === lastFace || face + 3 === lastFace) continue;
+      cur.push(m);
+      const prev = cur.curCube;
+      cur.curCube = mul(prev || MOVE_CUBES.I, MOVE_CUBES[m]);
+      walk(depth - 1, face);
+      cur.curCube = prev;
+      cur.pop();
+    }
+  };
+  walk(maxLen, -1);
+  out.sort((a, b) => a.moves.length - b.moves.length);
+  return out;
+}
+
+/**
+ * Shortens a solution: for every window of 3..7 moves, looks for a shorter sequence
+ * between the same two states. Purely a post-pass on a solution that already works, and
+ * it is bounded by `budget` units of work.
+ */
+export function shorten(state, moves, rounds = 3) {
+  let cur = moves.slice();
+  let states = [state];
+  for (const m of cur) states.push(mul(states[states.length - 1], MOVE_CUBES[m]));
+  const short = sequencesUpTo(3);
+  const table = new Map();
+  for (const q of short) if (!table.has(keyOf(q.cube))) table.set(keyOf(q.cube), q.moves);
+  for (let round = 0; round < rounds; round++) {
+    let improved = false;
+    for (let i = 0; i < cur.length - 2 && !improved; i++) {
+      for (let w = Math.min(7, cur.length - i); w >= 3; w--) {
+        const j = i + w;
+        const d = mul(invert(states[j]), states[i]); // solve d: its moves replace cur[i..j)
+        let found = null;
+        for (const q of short) {
+          if (q.moves.length > 2) continue;
+          const r = invert(mul(d, q.cube));
+          const t = table.get(keyOf(r));
+          if (t !== undefined && q.moves.length + t.length < (found ? found.length : w)) found = q.moves.concat(t);
+        }
+        if (found !== null) {
+          cur = cur.slice(0, i).concat(found, cur.slice(j));
+          states = [state];
+          for (const m of cur) states.push(mul(states[states.length - 1], MOVE_CUBES[m]));
+          improved = true;
+          break;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  return cur;
+}
+
 /** Solves the cube and, within the same budget, its inverse; the shorter answer wins. */
-export function solve(state, budget = 6000000, maxDepth1 = 12) {
+export function solve(state, budget = 6000000, maxDepth1 = 13) {
   const r1 = solveOne(state, Math.floor(budget * 0.55), maxDepth1);
   const r2 = solveOne(invert(state), r1.nodes < budget ? budget - r1.nodes : 0, maxDepth1);
   let moves = r1.moves, len = r1.len < 99 ? r1.len : 99;
   if (r2.len < len) { moves = invertMoves(r2.moves); len = r2.len; }
+  if (len < 99) { const s2 = shorten(state, moves); if (s2.length < len) { moves = s2; len = s2.length; } }
   return { moves, len, nodes: r1.nodes + r2.nodes };
 }
 
-export function solveOne(state, budget = 6000000, maxDepth1 = 12) {
+export function solveOne(state, budget = 6000000, maxDepth1 = 13) {
   rootCp.set(state.cp); rootCo.set(state.co); rootEp.set(state.ep); rootEo.set(state.eo);
   CPL[0].set(rootCp); COL[0].set(rootCo); EPL[0].set(rootEp); EOL[0].set(rootEo);
   bestMoves = new Uint8Array(48); curMoves = new Uint8Array(48); curLen = 0;

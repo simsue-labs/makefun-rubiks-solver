@@ -19,7 +19,7 @@ const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // Nodes the whole run may spend on the search (about 12 million a second here); the
 // per-instance share is what is left of it, divided by the instances still to answer.
-const TOTAL_NODES = Number(process.env.MAKEFUN_NODES ?? 120000000);
+const TOTAL_NODES = Number(process.env.MAKEFUN_NODES ?? 150000000);
 
 buildTables();
 const ids = readdirSync(I).sort();
