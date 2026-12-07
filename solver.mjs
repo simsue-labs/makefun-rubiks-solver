@@ -443,6 +443,12 @@ export function solve(state, budget = 6000000, maxDepth1 = 13) {
   const r2 = solveOne(invert(state), r1.nodes < budget ? budget - r1.nodes : 0, maxDepth1);
   let moves = r1.moves, len = r1.len < 99 ? r1.len : 99;
   if (r2.len < len) { moves = invertMoves(r2.moves); len = r2.len; }
+  if (len >= 99) {
+    // safety net: no answer yet, so give the search a fresh small budget and take the
+    // first solution it reaches (every cube has one within 18 moves by construction)
+    const r3 = solveOne(state, 3000000, 12);
+    if (r3.len < 99) { moves = r3.moves; len = r3.len; }
+  }
   if (len < 99) { const s2 = shorten(state, moves); if (s2.length < len) { moves = s2; len = s2.length; } }
   return { moves, len, nodes: r1.nodes + r2.nodes };
 }
